@@ -8,6 +8,12 @@
 >
 > [Implementation plan](docs/implementation-plan.md) ? [Test results](docs/test-results.md)
 
+### Windows Pack Manager
+
+Open `artifacts/CPAK2040-Pack-Manager.exe` to save all 40 MPKs or restore one
+selected pack. See the [Windows instructions](docs/development.md#windows-pack-manager)
+to build or use it with the standalone Windows directory firmware.
+
 ## Original ten-pack firmware (upstream documentation)
 An RP2040-based controller pak for the N64.
 

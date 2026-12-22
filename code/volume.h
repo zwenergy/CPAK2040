@@ -5,7 +5,8 @@ enum {
     DIR_PER_BLOCK = BLOCK / 32,
     FAT_BLOCKS = ((BANKS * CHAIN + 2) * 3 + 2 * BLOCK - 1) / (2 * BLOCK),
     ROOT_BLOCKS = (BANKS + 1 + DIR_PER_BLOCK - 1) / DIR_PER_BLOCK,
-    HEADER = 1 + FAT_BLOCKS + ROOT_BLOCKS
+    ROOT_LBA = 1 + FAT_BLOCKS, HEADER = ROOT_LBA + ROOT_BLOCKS,
+    DISK_BLOCKS = HEADER + BANKS * BLOCKS
 };
 typedef struct {
     uint8_t header[HEADER * BLOCK], image[PAK_SIZE], seen[PAK_SIZE / 8];

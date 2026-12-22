@@ -20,7 +20,8 @@ static void link_cluster(uint8_t *fat, unsigned id, unsigned next) {
 }
 
 unsigned capacity(const Volume *v) {
-    return v->data + (v->writable ? 1 : BANKS) * BLOCKS;
+    (void)v;
+    return DISK_BLOCKS;
 }
 
 bool mount_volume(Volume *v, bool writable, unsigned target) {
@@ -31,8 +32,9 @@ bool mount_volume(Volume *v, bool writable, unsigned target) {
     }
     v->target = target;
     v->writable = writable;
-    unsigned fatsz = writable ? 1 : FAT_BLOCKS;
-    unsigned rootsz = writable ? 1 : ROOT_BLOCKS;
+    // Keep the working backup geometry when Windows reuses the same USB ID.
+    unsigned fatsz = FAT_BLOCKS;
+    unsigned rootsz = ROOT_BLOCKS;
     v->data = 1 + fatsz + rootsz;
     uint8_t *boot = v->header, *fat = boot + BLOCK, *root = fat + fatsz * BLOCK;
     memcpy(boot, "\xeb\x3c\x90" "MSDOS5.0", 11);
@@ -68,6 +70,11 @@ bool mount_volume(Volume *v, bool writable, unsigned target) {
         for (unsigned j = 0; j < CHAIN; ++j)
             link_cluster(fat, first + j, j + 1 == CHAIN ? 0xfff : first + j + 1);
     }
+    // FAT12 bad-cluster markers exclude the virtual padding from allocation.
+    if (writable) {
+        for (unsigned c = 2 + CHAIN; c < 2 + BANKS * CHAIN; ++c)
+            link_cluster(fat, c, 0xff7);
+    }
     return true;
 }
 
@@ -86,6 +93,9 @@ bool disk_read(const Volume *v, uint32_t lba, uint32_t offset, void *out, uint32
         if (pos < start) {
             take = start - pos;
             src = v->header + pos;
+        } else if (v->writable && pos - start >= PAK_SIZE) {
+            memset(dst,0,n);
+            return true;
         } else {
             unsigned bank = v->writable ? v->target : (pos - start) / PAK_SIZE;
             if (!bank_offset(bank,&base)) return false;
@@ -102,25 +112,64 @@ bool disk_read(const Volume *v, uint32_t lba, uint32_t offset, void *out, uint32
     return true;
 }
 
-// Only fixed-chain in-place replacement is supported. Any ambiguous write
-// poisons this mount so bytes from different attempts cannot be combined.
+// Explorer may write all three directory sectors just to touch timestamps
+// or create/remove a zero-length entry. Only MEMPAK may own data clusters.
+static bool directory_write(Volume *v, unsigned lba, const uint8_t *in, unsigned n) {
+    uint8_t *old = v->header + lba * BLOCK;
+    if (n % BLOCK) return false;
+    bool first = lba == ROOT_LBA;
+    if (first) {
+        // Preserve label, file name, attributes, cluster words and size.
+        // Bytes 12..19 and 22..25 in each entry are case and time fields.
+        for (unsigned i = 0; i < 64; i += 32) {
+            if (memcmp(old+i,in+i,12) || memcmp(old+i+20,in+i+20,2) ||
+                memcmp(old+i+26,in+i+26,6)) return false;
+        }
+    }
+    for (unsigned i = first ? 64 : 0; i < n; i += 32) {
+        const uint8_t *entry = in+i;
+        if (!entry[0] || entry[0] == 0xe5 || entry[11] == 0x0f) continue;
+        if (entry[20] || entry[21] || memcmp(entry+26,"\0\0\0\0\0\0",6) ||
+            !memcmp(entry,"MEMPAK  MPK",11)) return false;
+    }
+    // Never use unrelated directory activity as a completion signal.
+    if (first && v->covered && memcmp(old+54,in+54,4)) {
+        if (v->covered != PAK_SIZE || !store_bank(v->target,v->image)) return false;
+        v->committed = true;
+    }
+    memcpy(old,in,n);
+    return true;
+}
+
+// Only fixed-chain in-place replacement is supported. An ambiguous write
+// after staging starts invalidates the attempt to prevent combining images.
 bool disk_write(Volume *v, uint32_t lba, uint32_t offset, const uint8_t *in, uint32_t n) {
-    if (!v->writable || v->failed || v->committed) return false;
+    if (!v->writable || v->failed) return false;
     if (!valid(v,lba,offset,n)) goto reject;
+    // TinyUSB delivers a multi-sector WRITE10 one sector at a time. Allow
+    // unchanged trailing directory sectors while waiting for the reset.
+    if (v->committed)
+        return lba > ROOT_LBA && lba < HEADER && !offset && n == BLOCK &&
+               !memcmp(v->header+lba*BLOCK,in,BLOCK);
     if (lba < v->data) {
-        const uint8_t *old = v->header + lba * BLOCK + offset;
+        uint8_t *old = v->header + lba * BLOCK + offset;
         if (n > (v->data - lba) * BLOCK - offset) goto reject;
         if (!memcmp(old,in,n)) return true;
-        // Require a full root sector, unchanged label, filename, attributes,
-        // high/low cluster, size and unused entries, and new modification time.
-        if (lba != v->data - 1 || offset || n != BLOCK || v->covered != PAK_SIZE ||
-            memcmp(old,in,44) || memcmp(old+52,in+52,2) ||
-            !memcmp(old+54,in+54,4) || memcmp(old+58,in+58,BLOCK-58)) goto reject;
-        if (!store_bank(v->target,v->image)) goto reject;
-        v->committed = true;
-        return true;
+        // Windows may toggle FAT12 dirty/status bits on mount. Mirror only
+        // these bits in SRAM. A status update can never commit an image.
+        if (!lba && offset <= 37 && n > 37 - offset && n <= BLOCK - offset) {
+            unsigned i = 37 - offset;
+            if (!memcmp(old,in,i) && !((old[i] ^ in[i]) & ~3u) &&
+                !memcmp(old+i+1,in+i+1,n-i-1)) {
+                old[i] = in[i];
+                return true;
+            }
+        }
+        if (lba >= ROOT_LBA && !offset && directory_write(v,lba,in,n)) return true;
+        goto reject;
     }
     unsigned pos = (lba - v->data) * BLOCK + offset;
+    if (pos >= PAK_SIZE || n > PAK_SIZE - pos) goto reject;
     for (unsigned i = 0; i < n; ++i, ++pos) {
         uint8_t mask = 1u << (pos % 8);
         uint8_t *byte = &v->seen[pos / 8];
@@ -134,6 +183,6 @@ bool disk_write(Volume *v, uint32_t lba, uint32_t offset, const uint8_t *in, uin
     }
     return true;
 reject:
-    v->failed = true;
+    if (v->covered || lba >= v->data) v->failed = true;
     return false;
 }

@@ -44,7 +44,8 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
 
 
 bool tud_msc_test_unit_ready_cb(uint8_t lun) {
-    if (!lun && !usb_volume()->ejected && !usb_volume()->failed) return true;
+    // A failed restore still has readable media.
+    if (!lun && !usb_volume()->ejected) return true;
     tud_msc_set_sense(lun,SCSI_SENSE_NOT_READY,0x3a,0);
     return false;
 }
@@ -61,9 +62,18 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power, bool start, bool eject) {
     return !start || !usb_volume()->ejected;
 }
 
+// TinyUSB checks writability again before every sector of one WRITE10.
+static bool finishing_directory;
+
 bool tud_msc_is_writable_cb(uint8_t lun) {
     Volume *v = usb_volume();
-    return !lun && v->writable && !v->ejected && !v->failed && !v->committed;
+    return !lun && v->writable && !v->ejected && !v->failed &&
+           (!v->committed || finishing_directory);
+}
+
+void tud_msc_write10_complete_cb(uint8_t lun) {
+    (void)lun;
+    finishing_directory = false;
 }
 
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf, uint32_t n) {
@@ -73,7 +83,10 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf,
 }
 
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buf, uint32_t n) {
-    if (!lun && disk_write(usb_volume(),lba,offset,buf,n)) return (int32_t)n;
+    if (!lun && disk_write(usb_volume(),lba,offset,buf,n)) {
+        finishing_directory = usb_volume()->committed;
+        return (int32_t)n;
+    }
     tud_msc_set_sense(lun,SCSI_SENSE_DATA_PROTECT,0x27,0);
     return -1;
 }
