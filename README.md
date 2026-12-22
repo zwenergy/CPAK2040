@@ -1,4 +1,14 @@
 # CPAK2040
+
+> **40-bank standalone development build** for the original non-W Pico.
+> This build supports BOOTSEL navigation, LED identification, saved selection
+> and experimental USB transfers. It does **not** emulate the N64 bus yet.
+> Keep it disconnected from a controller. Read the [development guide](docs/development.md)
+> before flashing or migrating any saves. The stock USB backup aliases packs 9 and 10.
+>
+> [Implementation plan](docs/implementation-plan.md) ? [Test results](docs/test-results.md)
+
+## Original ten-pack firmware (upstream documentation)
 An RP2040-based controller pak for the N64.
 
 ## Overview

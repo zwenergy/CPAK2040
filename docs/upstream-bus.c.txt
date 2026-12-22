@@ -1,0 +1,149 @@
+// zwenergy CPAK2040 16c1cd8, GPLv3. Reference only.
+// Pin Definitions.
+#define A0 0
+#define A1 1
+#define A2 2
+#define A3 3
+#define A4 4
+#define A5 5
+#define A6 6
+#define A7 7
+#define A8 8
+#define A9 9
+#define A10 10
+#define A11 11
+#define A12 12
+#define A13 13
+#define A14 14
+#define D0 15
+#define D1 16
+#define D2 17
+#define D3 18
+#define D4 19
+#define D5 20
+#define D6 21
+#define D7 22
+#define NCE 26
+#define NOE 27
+#define NWE 28
+
+#define DATAOFFSET 15
+
+#define LED_INT 25
+
+#define FLASH_CS_PIN 1
+
+// Bit masks
+#define DATAMASK  0b00000011111111000000000000000
+#define WRITEMASK 0b10000000000000000000000000000
+#define CEMASK    0b00100000000000000000000000000
+#define OEMASK    0b01000000000000000000000000000
+#define CTRLMASK  0b11100000000000000000000000000
+
+#define ADDRMASK  0b00000000000000111111111111111
+
+void initGPIO() {
+  // Set pin directions.
+  gpio_init( A0 );
+  gpio_set_dir( A0, GPIO_IN );
+  gpio_init( A1 );
+  gpio_set_dir( A1, GPIO_IN );
+  gpio_init( A2 );
+  gpio_set_dir( A2, GPIO_IN );
+  gpio_init( A3 );
+  gpio_set_dir( A3, GPIO_IN );
+  gpio_init( A4 );
+  gpio_set_dir( A4, GPIO_IN );
+  gpio_init( A5 );
+  gpio_set_dir( A5, GPIO_IN );
+  gpio_init( A6 );
+  gpio_set_dir( A6, GPIO_IN );
+  gpio_init( A7 );
+  gpio_set_dir( A7, GPIO_IN );
+  gpio_init( A8 );
+  gpio_set_dir( A8, GPIO_IN );
+  gpio_init( A9 );
+  gpio_set_dir( A9, GPIO_IN );
+  gpio_init( A10 );
+  gpio_set_dir( A10, GPIO_IN );
+  gpio_init( A11 );
+  gpio_set_dir( A11, GPIO_IN );
+  gpio_init( A12 );
+  gpio_set_dir( A12, GPIO_IN );
+  gpio_init( A13 );
+  gpio_set_dir( A13, GPIO_IN );
+  gpio_init( A14 );
+  gpio_set_dir( A14, GPIO_IN );
+
+  gpio_init( NWE );
+  gpio_set_dir( NWE, GPIO_IN );
+  gpio_init( NCE );
+  gpio_set_dir( NCE, GPIO_IN );
+  gpio_init( NOE );
+  gpio_set_dir( NOE, GPIO_IN );
+
+  // Enable pull ups.
+  gpio_set_pulls( NWE, true, false );
+  gpio_set_pulls( NCE, true, false );
+  gpio_set_pulls( NOE, true, false );
+
+  // Initially, set the pins to IN
+  gpio_init( D0 );
+  gpio_set_dir( D0, GPIO_IN );
+  gpio_init( D1 );
+  gpio_set_dir( D1, GPIO_IN );
+  gpio_init( D2 );
+  gpio_set_dir( D2, GPIO_IN );
+  gpio_init( D3 );
+  gpio_set_dir( D3, GPIO_IN );
+  gpio_init( D4 );
+  gpio_set_dir( D4, GPIO_IN );
+  gpio_init( D5 );
+  gpio_set_dir( D5, GPIO_IN );
+  gpio_init( D6 );
+  gpio_set_dir( D6, GPIO_IN );
+  gpio_init( D7 );
+  gpio_set_dir( D7, GPIO_IN );
+
+  gpio_init( LED_INT );
+  gpio_set_dir( LED_INT, GPIO_OUT );
+
+}
+
+// The actual live mem pak handling.
+void __not_in_flash_func( doMemPakAction() ) {
+
+  while ( 1 ) {
+    unsigned int data = gpio_get_all();
+    unsigned int ctrl = ( data & CTRLMASK );
+
+    unsigned int curAddr = data & ADDRMASK;
+
+    switch ( ctrl )
+    {
+      case 0x0:
+      case 0x8000000:
+        // Write.
+        // (Behaviour of the SRAM chip used in the controller. If /WE is
+        // low, write mode is enabled, ignoring the state of /OE).
+        gpio_set_dir_in_masked( DATAMASK );
+        uint8_t writeByte = ( data & DATAMASK ) >> DATAOFFSET;
+        mempak[ curAddr ] = writeByte;
+
+        // Set flag.
+        rewriteFlash = 1;
+        break;
+      case 0x10000000:
+        // Read.
+        gpio_set_dir_out_masked( DATAMASK );
+        uint8_t membyte = mempak[ curAddr ];
+        unsigned int gpiobyte = membyte << DATAOFFSET;
+        gpio_put_all( gpiobyte );
+        break;
+      default:
+        gpio_set_dir_in_masked( DATAMASK );
+    }
+  }
+
+}
+
